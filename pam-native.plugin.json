@@ -11,7 +11,7 @@
     },
     "android": {
         "namespace": "dev.pam.svg",
-        "minSdk": 26,
+        "minSdk": 24,
         "sourceDirs": [
             "android/src/main/kotlin"
         ]

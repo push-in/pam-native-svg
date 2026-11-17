@@ -62,7 +62,7 @@ PHP builds or loads the markup; the native side parses each content hash once in
 
 | Platform | Support | Notes |
 | --- | --- | --- |
-| Android | API 26+ | Canvas / RenderNode; Choreographer animations only while visible |
+| Android | API 24+ | Canvas / RenderNode; Choreographer animations only while visible |
 | iOS | 15.0+ | Core Animation (`CAShapeLayer`, `CABasicAnimation`); see [iOS validation](docs/ios-validation.md) |
 | PAM Native | 1.0.0 to < 2.0.0 | From `pam-native.plugin.json` (composer.json requires ^1.0.15); PHP 8.5+ |
 

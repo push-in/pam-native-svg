@@ -1,5 +1,6 @@
 package dev.pam.svg
 
+import android.provider.Settings
 import android.animation.ValueAnimator
 import android.content.ComponentCallbacks2
 import android.content.Context
@@ -155,7 +156,7 @@ internal class PamSvgView(context: Context, private val emit: (ByteArray) -> Uni
             tracks.remove(gone)
             overrides[spec.id]?.set(spec.property, Float.NaN)
         }
-        val animatorsEnabled = ValueAnimator.areAnimatorsEnabled()
+        val animatorsEnabled = animatorsEnabled(context)
         for (spec in incoming.values) {
             val previous = specs[spec.key]
             if (previous == spec) continue
@@ -578,3 +579,13 @@ internal class PamSvgView(context: Context, private val emit: (ByteArray) -> Uni
         val main = Handler(Looper.getMainLooper())
     }
 }
+
+/** [ValueAnimator.areAnimatorsEnabled] is API 26+; Android 7.x reads the duration scale. */
+private fun animatorsEnabled(context: Context): Boolean =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        ValueAnimator.areAnimatorsEnabled()
+    } else {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
+        }.getOrDefault(true)
+    }
