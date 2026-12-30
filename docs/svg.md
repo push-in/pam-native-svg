@@ -41,7 +41,9 @@ Svg::fromString($markup)->fit(SvgFit::Cover);
 `fromString()` hashes the markup (xxh128) and keeps validated sources in a bounded LRU
 (128 entries / 4 MiB); `fromFile()` additionally indexes files by path, mtime and size, so each icon
 is read and hashed once per worker. DOCTYPE/ENTITY declarations are rejected and sources are
-limited to 256 KiB. The native side parses each hash once into a retained tree kept in a
+limited to 256 KiB. The native parser expands `<use>` up to 8 levels deep and 50,000 nodes in all,
+so a few elements that reference each other cannot expand exponentially; a document past either
+limit renders nothing, like malformed markup. The native side parses each hash once into a retained tree kept in a
 process-wide LRU (64 documents / 2 MiB), trimmed on memory pressure.
 
 `tint()` recolors every painted fill and stroke (gradients included) while keeping per-node

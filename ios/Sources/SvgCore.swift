@@ -731,6 +731,8 @@ enum SvgValues {
 enum SvgParser {
     private static let kappa: CGFloat = 0.5522847498
     private static let maxUseDepth = 8
+    /// Nodes after `<use>` expansion: a few elements that reference each other can otherwise expand exponentially.
+    static let maxNodes = 50_000
     private static let inherited: Set<String> = [
         "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin",
         "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset", "stroke-opacity", "color", "visibility",
@@ -740,7 +742,7 @@ enum SvgParser {
     static func parse(_ source: String) throws -> SvgDocument {
         let root = try SvgXmlReader.parse(source)
         guard root.name == "svg" else { throw SvgError.invalid("Root element must be <svg>") }
-        return Builder(root: root).build()
+        return try Builder(root: root).build()
     }
 
     private final class Builder {
@@ -751,12 +753,21 @@ enum SvgParser {
         var clips: [String: SvgClip] = [:]
         var byId: [String: SvgNode] = [:]
         var bytes = 0
+        var nodes = 0
 
         init(root: SvgXmlElement) {
             self.root = root
         }
 
-        func build() -> SvgDocument {
+        /// Counts one expanded element, and refuses the document past `maxNodes`.
+        func expand() throws {
+            nodes += 1
+            guard nodes <= SvgParser.maxNodes else {
+                throw SvgError.invalid("SVG documents are limited to \(SvgParser.maxNodes) nodes after <use> expansion")
+            }
+        }
+
+        func build() throws -> SvgDocument {
             index(root)
             let box = SvgValues.numbers(root.attributes["viewBox"] ?? "")
             let width = SvgValues.length(root.attributes["width"]) ?? (box.count == 4 ? box[2] : 24)
@@ -772,9 +783,9 @@ enum SvgParser {
                 if let gradient = gradient(element) { gradients[gradient.id] = gradient }
             }
             for element in elementsById.values where element.name == "clipPath" {
-                if let id = element.attributes["id"] { clips[id] = clip(element) }
+                if let id = element.attributes["id"] { clips[id] = try clip(element) }
             }
-            let top = node(root, parent: SvgStyle(), useDepth: 0) as? SvgGroup
+            let top = try node(root, parent: SvgStyle(), useDepth: 0) as? SvgGroup
             let group = SvgGroup(id: nil, transform: nil, opacity: 1, clipId: nil, children: top?.children ?? [])
             return SvgDocument(viewBox: viewBox, alignX: ax, alignY: ay, none: align == "none",
                                slice: aspect.count > 1 && aspect[1] == "slice", root: group, gradients: gradients,
@@ -837,7 +848,8 @@ enum SvgParser {
             return result
         }
 
-        func node(_ element: SvgXmlElement, parent: SvgStyle, useDepth: Int) -> SvgNode? {
+        func node(_ element: SvgXmlElement, parent: SvgStyle, useDepth: Int) throws -> SvgNode? {
+            try expand()
             let props = properties(element)
             if props["display"] == "none" { return nil }
             let style = inherit(parent, props)
@@ -857,7 +869,7 @@ enum SvgParser {
                         groupTransform = CGAffineTransform(translationX: x, y: y).concatenating(groupTransform ?? .identity)
                     }
                 }
-                let children = element.children.compactMap { node($0, parent: style, useDepth: useDepth) }
+                let children = try element.children.compactMap { try node($0, parent: style, useDepth: useDepth) }
                 result = SvgGroup(id: id, transform: groupTransform, opacity: opacity, clipId: clipId, children: children)
             case "use":
                 guard useDepth < SvgParser.maxUseDepth,
@@ -866,7 +878,7 @@ enum SvgParser {
                 let x = SvgValues.length(element.attributes["x"]) ?? 0
                 let y = SvgValues.length(element.attributes["y"]) ?? 0
                 let placed = CGAffineTransform(translationX: x, y: y).concatenating(transform ?? .identity)
-                guard let child = node(target, parent: style, useDepth: useDepth + 1) else { return nil }
+                guard let child = try node(target, parent: style, useDepth: useDepth + 1) else { return nil }
                 result = SvgGroup(id: id, transform: placed, opacity: opacity, clipId: clipId, children: [child])
             case "path", "circle", "ellipse", "rect", "line", "polyline", "polygon":
                 guard let data = geometry(element) else { return nil }
@@ -883,9 +895,10 @@ enum SvgParser {
             return result
         }
 
-        func clip(_ element: SvgXmlElement) -> SvgClip {
+        func clip(_ element: SvgXmlElement) throws -> SvgClip {
             var shapes: [SvgShape] = []
-            func collect(_ e: SvgXmlElement, _ parentTransform: CGAffineTransform?) {
+            func collect(_ e: SvgXmlElement, _ parentTransform: CGAffineTransform?, _ useDepth: Int) throws {
+                try expand()
                 let props = properties(e)
                 let own = props["transform"].flatMap(SvgValues.transform)
                 let combined: CGAffineTransform?
@@ -894,13 +907,13 @@ enum SvgParser {
                     shapes.append(SvgShape(id: nil, transform: combined, opacity: 1, clipId: nil, data: data,
                                            style: inherit(SvgStyle(), props), pathLength: nil, trimStart: 0, trimEnd: 1))
                 }
-                if e.name == "g" { e.children.forEach { collect($0, combined) } }
-                if e.name == "use", let href = e.attributes["href"] ?? e.attributes["xlink:href"],
+                if e.name == "g" { try e.children.forEach { try collect($0, combined, useDepth) } }
+                if e.name == "use", useDepth < SvgParser.maxUseDepth, let href = e.attributes["href"] ?? e.attributes["xlink:href"],
                    let target = elementsById[String(href.drop { $0 == "#" })], target !== e, target.name != "use" {
-                    collect(target, combined)
+                    try collect(target, combined, useDepth + 1)
                 }
             }
-            element.children.forEach { collect($0, nil) }
+            try element.children.forEach { try collect($0, nil, 0) }
             return SvgClip(id: element.attributes["id"] ?? "", shapes: shapes)
         }
 
