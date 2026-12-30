@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Security
+
+- The native parsers (Android and iOS) stop a document whose `<use>` references expand past 50,000
+  nodes, and follow `<use>` inside `clipPath` up to the same 8 levels as elsewhere. Before, about 80
+  elements that reference each other expanded to 10^7 shapes (out of memory, or a parse that does not
+  end), and a `<use>` cycle in a `clipPath` overflowed the stack. An app that shows SVG it does not
+  control (`Svg::fromString()` with user content) could be made to crash every time it showed it.
+  The document now renders nothing, like malformed markup.
+
 ### Documentation
 
 - README: the PAM Native row of the requirements table says 1.53.1 to < 2.0.0, the range of

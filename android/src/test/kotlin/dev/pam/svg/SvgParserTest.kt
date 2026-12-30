@@ -132,6 +132,42 @@ class SvgParserTest {
         }
     }
 
+    /** `levels` groups in <defs>, each with `fan` <use> of the one below, and one <use> of the top group. */
+    private fun nestedUses(levels: Int, fan: Int): String {
+        val defs = StringBuilder("""<rect id="g0" width="1" height="1"/>""")
+        for (level in 1..levels) {
+            defs.append("""<g id="g$level">""")
+            repeat(fan) { defs.append("""<use href="#g${level - 1}"/>""") }
+            defs.append("</g>")
+        }
+        return """<svg><defs>$defs</defs><use href="#g$levels"/></svg>"""
+    }
+
+    @Test fun rejectsUseExpansionPastTheNodeLimit() {
+        // 80 elements that would expand to 10^7 shapes
+        val started = System.nanoTime()
+        try {
+            SvgParser.parse(nestedUses(levels = 7, fan = 10))
+            fail("accepted an exponential <use> expansion")
+        } catch (error: IllegalArgumentException) {
+            assertTrue(error.message!!, error.message!!.contains("${SvgParser.MAX_NODES} nodes"))
+        }
+        val millis = (System.nanoTime() - started) / 1_000_000
+        assertTrue("took $millis ms", millis < 2_000)
+    }
+
+    @Test fun keepsUseExpansionsUnderTheNodeLimit() {
+        val doc = SvgParser.parse(nestedUses(levels = 3, fan = 10))
+        fun shapes(node: SvgNode): Int = if (node is SvgGroup) node.children.sumOf(::shapes) else 1
+        assertEquals(1000, shapes(doc.root))
+    }
+
+    @Test fun clipPathUseCycleStopsAtTheUseDepth() {
+        val doc = SvgParser.parse("""<svg><defs><g id="a"><rect width="1" height="1"/><use href="#a"/></g></defs><clipPath id="c"><use href="#a"/></clipPath><rect width="10" height="10" clip-path="url(#c)"/></svg>""")
+        // the rect of each <use> level, up to the <use> depth limit (8)
+        assertEquals(8, doc.clips["c"]!!.shapes.size)
+    }
+
     @Test fun decodesEntitiesAndIgnoresCommentsAndProlog() {
         val doc = SvgParser.parse("""<?xml version="1.0"?><!-- c --><svg viewBox="0 0 1 1"><path id="a&amp;b" d="M0 0L1 1"/></svg>""")
         assertNotNull(doc.byId["a&b"])

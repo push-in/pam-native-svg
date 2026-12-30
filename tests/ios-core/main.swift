@@ -42,7 +42,7 @@ do {
 
     check(SvgColor.argb("#11223380") == 0x8011_2233 && SvgColor.argb("rgba(255,0,0,0.5)") == 0x80FF_0000, "colors")
 
-    let gradients = try SvgParser.parse(#"<svg><defs><linearGradient id="b"><stop offset="0%" stop-color="#000"/><stop offset="100%" stop-color="#fff"/></linearGradient><radialGradient id="g" href="#b" r="25%"/></defs><rect width="1" height="1" fill="url(#g)"/></svg>"#)
+    let gradients = try SvgParser.parse(##"<svg><defs><linearGradient id="b"><stop offset="0%" stop-color="#000"/><stop offset="100%" stop-color="#fff"/></linearGradient><radialGradient id="g" href="#b" r="25%"/></defs><rect width="1" height="1" fill="url(#g)"/></svg>"##)
     check(gradients.gradients["g"]?.stops.count == 2 && gradients.gradients["g"]?.radial == true, "gradient href")
 
     let fit = try SvgParser.parse(#"<svg viewBox="0 0 10 20"><rect width="1" height="1"/></svg>"#).fit(width: 100, height: 100, override: nil)
@@ -62,6 +62,28 @@ do {
     _ = cache.get("a")
     _ = try cache.obtain("c", "<svg/>")
     check(cache.get("a") != nil && cache.get("b") == nil, "LRU eviction")
+
+    // <use> expansion: `levels` groups in <defs>, each with `fan` <use> of the one below.
+    func nestedUses(_ levels: Int, _ fan: Int) -> String {
+        var defs = ##"<rect id="g0" width="1" height="1"/>"##
+        for level in 1...levels {
+            defs += ##"<g id="g\##(level)">"## + String(repeating: ##"<use href="#g\##(level - 1)"/>"##, count: fan) + "</g>"
+        }
+        return ##"<svg><defs>\##(defs)</defs><use href="#g\##(levels)"/></svg>"##
+    }
+    let started = Date()
+    do {
+        _ = try SvgParser.parse(nestedUses(7, 10))
+        check(false, "rejects an exponential <use> expansion")
+    } catch SvgError.invalid(let message) {
+        check(message.contains("\(SvgParser.maxNodes) nodes"), "rejects an exponential <use> expansion: \(message)")
+    }
+    check(Date().timeIntervalSince(started) < 2, "node limit stops the expansion early")
+    func shapes(_ node: SvgNode) -> Int { (node as? SvgGroup).map { $0.children.map(shapes).reduce(0, +) } ?? 1 }
+    let expanded = try SvgParser.parse(nestedUses(3, 10))
+    check(shapes(expanded.root) == 1000, "keeps expansions under the node limit")
+    let cycle = try SvgParser.parse(##"<svg><defs><g id="a"><rect width="1" height="1"/><use href="#a"/></g></defs><clipPath id="c"><use href="#a"/></clipPath><rect width="10" height="10" clip-path="url(#c)"/></svg>"##)
+    check(cycle.clips["c"]?.shapes.count == 8, "clip-path <use> cycle stops at the <use> depth")
 
     let specs = SvgAnimationSpec.parseAll(#"[{"i":"p","p":4,"t":0.75,"d":200,"e":3},{"i":"s","p":5,"t":360.0,"f":0.0,"d":900,"e":1,"r":-1,"o":[12.0,12.0]},{"i":"x","p":99,"t":1}]"#)
     check(specs.count == 2 && specs[0].duration == 0.2 && specs[1].repeatCount == -1 && specs[1].origin == CGPoint(x: 12, y: 12), "animation specs")

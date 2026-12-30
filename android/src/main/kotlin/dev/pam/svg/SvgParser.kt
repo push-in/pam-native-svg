@@ -8,6 +8,8 @@ import kotlin.math.tan
 internal object SvgParser {
     private const val KAPPA = 0.5522847498f
     private const val MAX_USE_DEPTH = 8
+    /** Nodes after `<use>` expansion: a few elements that reference each other can otherwise expand exponentially. */
+    const val MAX_NODES = 50_000
 
     private val INHERITED = setOf(
         "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin",
@@ -28,6 +30,13 @@ internal object SvgParser {
         private val clips = LinkedHashMap<String, SvgClip>()
         private val byId = LinkedHashMap<String, SvgNode>()
         private var bytes = 0
+        private var nodes = 0
+
+        /** Counts one expanded element, and refuses the document past [MAX_NODES]. */
+        private fun expand() {
+            nodes++
+            require(nodes <= MAX_NODES) { "SVG documents are limited to $MAX_NODES nodes after <use> expansion" }
+        }
 
         fun build(): SvgDocument {
             index(root)
@@ -98,6 +107,7 @@ internal object SvgParser {
         }
 
         private fun element(element: XmlElement, parentStyle: SvgStyle, useDepth: Int, insideDefs: Boolean): SvgNode? {
+            expand()
             val props = properties(element)
             if (props["display"] == "none") return null
             val style = inherit(parentStyle, props)
@@ -146,18 +156,19 @@ internal object SvgParser {
 
         private fun clip(element: XmlElement, style: SvgStyle): SvgClip {
             val shapes = ArrayList<SvgShape>()
-            fun collect(e: XmlElement, parent: FloatArray?) {
+            fun collect(e: XmlElement, parent: FloatArray?, useDepth: Int) {
+                expand()
                 val props = properties(e)
                 val t = props["transform"]?.let(::transform)
                 val combined = when { parent == null -> t; t == null -> parent; else -> Affine.multiply(parent, t) }
                 val path = geometry(e)
                 if (path != null) shapes.add(SvgShape(null, combined, 1f, null, path, inherit(style, props), null, 0f, 1f))
-                if (e.name == "g") e.children.forEach { collect(it, combined) }
-                if (e.name == "use") {
-                    (e.attributes["href"] ?: e.attributes["xlink:href"])?.removePrefix("#")?.let { elementsById[it] }?.takeIf { it !== e && it.name != "use" }?.let { collect(it, combined) }
+                if (e.name == "g") e.children.forEach { collect(it, combined, useDepth) }
+                if (e.name == "use" && useDepth < MAX_USE_DEPTH) {
+                    (e.attributes["href"] ?: e.attributes["xlink:href"])?.removePrefix("#")?.let { elementsById[it] }?.takeIf { it !== e && it.name != "use" }?.let { collect(it, combined, useDepth + 1) }
                 }
             }
-            element.children.forEach { collect(it, null) }
+            element.children.forEach { collect(it, null, 0) }
             return SvgClip(element.attributes["id"]!!, shapes)
         }
 
