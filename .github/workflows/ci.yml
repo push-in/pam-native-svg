@@ -36,3 +36,93 @@ jobs:
           vendor/bin/pam-native-plugin validate pam-native.plugin.json
           vendor/bin/pam-native-plugin conformance . --json > conformance.json
           jq -e '.resultCode == 1' conformance.json
+
+  android-unit:
+    # The Kotlin core's JVM tests (no emulator), against the plugin API AAR
+    # of the pushinbr/pam-native release that `composer update` resolves.
+    name: Android unit tests (JVM)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          tools: composer:v2
+          coverage: none
+      - name: Resolve the PAM Native core
+        id: core
+        run: |
+          set -euo pipefail
+          composer update --prefer-dist --no-dev --no-interaction --no-progress
+          version=$(composer show pushinbr/pam-native --format=json | jq -r '.versions[0]' | sed 's/^v//')
+          echo "Testing against pushinbr/pam-native ${version}" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "version=${version}" >>"$GITHUB_OUTPUT"
+      - name: Download and verify the plugin API of that release
+        working-directory: ${{ runner.temp }}
+        env:
+          VERSION: ${{ steps.core.outputs.version }}
+        run: |
+          set -euo pipefail
+          base="https://github.com/push-in/pam-native/releases/download/v${VERSION}"
+          artifact="pam-native-android-plugin-api-${VERSION}.aar"
+          curl --fail --location --retry 3 --max-time 120 --output "$artifact" "$base/$artifact"
+          curl --fail --location --retry 3 --max-time 120 --output "$artifact.sha256" "$base/$artifact.sha256"
+          sha256sum --check "$artifact.sha256"
+          echo "PAM_PLUGIN_API=$RUNNER_TEMP/$artifact" >>"$GITHUB_ENV"
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - name: Install the Android platform
+        run: sdkmanager "platforms;android-36"
+      # repo.maven.apache.org answers GitHub runners 429 for minutes at a time;
+      # Google's public mirror serves the same artifacts (same checksums).
+      - name: Route Maven Central through Google's mirror
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.gradle/init.d"
+          cat >"$HOME/.gradle/init.d/maven-central-mirror.gradle" <<'GRADLE'
+          def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def central = { repo ->
+              repo instanceof MavenArtifactRepository &&
+                  repo.url.toString().replaceAll('/+$', '') == 'https://repo.maven.apache.org/maven2'
+          }
+          def redirect = { repositories ->
+              repositories.configureEach { repo -> if (central(repo)) repo.url = mirror }
+          }
+          beforeSettings { settings ->
+              redirect(settings.buildscript.repositories)
+              redirect(settings.pluginManagement.repositories)
+              redirect(settings.dependencyResolutionManagement.repositories)
+          }
+          allprojects {
+              redirect(buildscript.repositories)
+              redirect(repositories)
+          }
+          GRADLE
+      - name: Run the Kotlin unit tests
+        run: |
+          set -uo pipefail
+          # Retry only transient repository errors, never test failures.
+          for attempt in 1 2 3; do
+            vendor/pushinbr/pam-native/android/gradlew -p android --no-daemon --console=plain \
+              -PpamPluginApi="$PAM_PLUGIN_API" testDebugUnitTest 2>&1 | tee gradle.log
+            status=${PIPESTATUS[0]}
+            [ "$status" -eq 0 ] && exit 0
+            if [ "$attempt" -eq 3 ] || ! grep -Eq 'status code (429|5[0-9][0-9]) from server|Too Many Requests|Read timed out|Connect timed out' gradle.log; then
+              exit "$status"
+            fi
+            echo "Transient repository error; retrying in $((attempt * 30)) seconds"
+            sleep $((attempt * 30))
+          done
+      - name: Keep the test reports
+        if: failure()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: android-unit-reports
+          path: android/build/reports/tests/
+          if-no-files-found: ignore
